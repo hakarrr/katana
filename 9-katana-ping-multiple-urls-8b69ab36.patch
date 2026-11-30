@@ -1,0 +1,84 @@
+From 3950fe82c0dc827df8c990f0feae3a4bd1765bf6 Mon Sep 17 00:00:00 2001
+From: hakarrr <hakarrr@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 02:58:11 +0530
+Subject: [PATCH] fix(parser): crawl each URL in a space-separated ping
+ attribute
+
+The ping attribute on <a> and <area> is a space-separated list of
+URLs, but it was enqueued as a single URL. With more than one entry
+the joined value was resolved into one mangled URL with %20 in the
+path, so none of the real ping URLs were visited. Split the value on
+whitespace and enqueue each entry.
+---
+ pkg/engine/parser/parser.go      |  8 ++++++--
+ pkg/engine/parser/parser_test.go | 14 +++++++++++++-
+ 2 files changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/pkg/engine/parser/parser.go b/pkg/engine/parser/parser.go
+index 8a3db4a..f64c1b7 100644
+--- a/pkg/engine/parser/parser.go
++++ b/pkg/engine/parser/parser.go
+@@ -180,7 +180,9 @@ func bodyATagParser(resp *navigation.Response) (navigationRequests []*navigation
+ 		}
+ 		ping, ok := item.Attr("ping")
+ 		if ok && ping != "" {
+-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(ping, resp.Resp.Request.URL.String(), "a", "ping", resp))
++			for _, pingURL := range strings.Fields(ping) {
++				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(pingURL, resp.Resp.Request.URL.String(), "a", "ping", resp))
++			}
+ 		}
+ 	})
+ 	return
+@@ -447,7 +449,9 @@ func bodyMapAreaTagParser(resp *navigation.Response) (navigationRequests []*navi
+ 		}
+ 		ping, ok := item.Attr("ping")
+ 		if ok && ping != "" {
+-			navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(ping, resp.Resp.Request.URL.String(), "area", "ping", resp))
++			for _, pingURL := range strings.Fields(ping) {
++				navigationRequests = append(navigationRequests, navigation.NewNavigationRequestURLFromResponse(pingURL, resp.Resp.Request.URL.String(), "area", "ping", resp))
++			}
+ 		}
+ 	})
+ 	return
+diff --git a/pkg/engine/parser/parser_test.go b/pkg/engine/parser/parser_test.go
+index a772c12..a3775b2 100644
+--- a/pkg/engine/parser/parser_test.go
++++ b/pkg/engine/parser/parser_test.go
+@@ -51,6 +51,17 @@ func TestBodyParsers(t *testing.T) {
+ 		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+ 		navigationRequests = bodyATagParser(resp)
+ 		require.Equal(t, "https://security-crawl-maze.app/test/html/body/a/ping.found", navigationRequests[0].URL, "could not get correct url")
++
++		// ping is a space-separated list of URLs, every entry is a link
++		documentReader, _ = goquery.NewDocumentFromReader(strings.NewReader(`<a ping="/test/html/body/a/ping1.found /test/html/body/a/ping2.found">`))
++		resp = &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
++		navigationRequests = bodyATagParser(resp)
++		var got []string
++		for _, req := range navigationRequests {
++			got = append(got, req.URL)
++		}
++		require.Contains(t, got, "https://security-crawl-maze.app/test/html/body/a/ping1.found", "could not get correct url")
++		require.Contains(t, got, "https://security-crawl-maze.app/test/html/body/a/ping2.found", "could not get correct url")
+ 	})
+ 	t.Run("background", func(t *testing.T) {
+ 		documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader("<body background=\"/test/html/body/background.found\"></body>"))
+@@ -67,7 +78,7 @@ func TestBodyParsers(t *testing.T) {
+ 	t.Run("area", func(t *testing.T) {
+ 		t.Run("ping", func(t *testing.T) {
+ 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<map name="map">
+-		<area ping="/test/html/body/map/area/ping.found" shape="rect" coords="0,0,150,150" href="#">
++		<area ping="/test/html/body/map/area/ping.found /test/html/body/map/area/ping2.found" shape="rect" coords="0,0,150,150" href="#">
+ 	  </map>`))
+ 			resp := &navigation.Response{Resp: &http.Response{Request: &http.Request{URL: parsed.URL}}, Reader: documentReader}
+ 			// This area carries href="#" as well, so assert on the set rather
+@@ -77,6 +88,7 @@ func TestBodyParsers(t *testing.T) {
+ 				got = append(got, req.URL)
+ 			}
+ 			require.Contains(t, got, "https://security-crawl-maze.app/test/html/body/map/area/ping.found", "could not get correct url")
++			require.Contains(t, got, "https://security-crawl-maze.app/test/html/body/map/area/ping2.found", "could not get correct url")
+ 		})
+ 		t.Run("href", func(t *testing.T) {
+ 			documentReader, _ := goquery.NewDocumentFromReader(strings.NewReader(`<map name="map">
+-- 
+2.34.1
+
