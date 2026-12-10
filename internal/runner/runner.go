@@ -49,6 +49,7 @@ type RunnerState struct {
 // stopped and continue from such a description.
 type checkpointer interface {
 	Checkpoint() map[string]*common.SeedState
+	SnapshotState(inFlight func(string) bool) (map[string]*common.SeedState, []string)
 	SetResumeState(map[string]*common.SeedState)
 	FinishedVisited() []string
 	SetResumeVisited([]string)
@@ -221,14 +222,15 @@ func (r *Runner) Close() error {
 func (r *Runner) SaveState(resumeFilename string) error {
 	runnerState := &RunnerState{InFlightUrls: r.state.InFlightUrls}
 	if cp, ok := r.crawler.(checkpointer); ok {
-		seeds := cp.Checkpoint()
-		for seed := range seeds {
-			if _, inFlight := r.state.InFlightUrls.Get(seed); !inFlight {
-				delete(seeds, seed)
-			}
-		}
+		// the seeds still in flight and the urls finished by the seeds that
+		// completed, from one read, so a seed cannot be checkpointed and also
+		// missing from both halves of the file
+		seeds, visited := cp.SnapshotState(func(seed string) bool {
+			_, inFlight := r.state.InFlightUrls.Get(seed)
+			return inFlight
+		})
 		runnerState.Seeds = seeds
-		runnerState.Visited = cp.FinishedVisited()
+		runnerState.Visited = visited
 	}
 	data, err := json.Marshal(runnerState)
 	if err != nil {

@@ -284,31 +284,81 @@ func (s *Shared) Checkpoint() map[string]*SeedState {
 			}
 			continue
 		}
-		pending, active := session.queue.Snapshot()
-		state := &SeedState{}
-		seen := make(map[*navigation.Request]struct{})
-		for _, items := range [][]interface{}{active, pending} {
-			for _, item := range items {
-				request, ok := item.(*navigation.Request)
-				if !ok {
-					continue
-				}
-				if _, dup := seen[request]; dup {
-					continue
-				}
-				seen[request] = struct{}{}
-				state.Pending = append(state.Pending, requestState(request))
-			}
-		}
-		session.mu.Lock()
-		state.Visited = make([]string, 0, len(session.visited))
-		for url := range session.visited {
-			state.Visited = append(state.Visited, url)
-		}
-		session.mu.Unlock()
-		states[seed] = state
+		states[seed] = sessionState(session)
 	}
 	return states
+}
+
+// sessionState is what a checkpoint holds for the crawl of one seed: the
+// requests it still has to make and the URLs it has already seen.
+func sessionState(session *checkpointSession) *SeedState {
+	pending, active := session.queue.Snapshot()
+	state := &SeedState{}
+	seen := make(map[*navigation.Request]struct{})
+	for _, items := range [][]interface{}{active, pending} {
+		for _, item := range items {
+			request, ok := item.(*navigation.Request)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[request]; dup {
+				continue
+			}
+			seen[request] = struct{}{}
+			state.Pending = append(state.Pending, requestState(request))
+		}
+	}
+	session.mu.Lock()
+	state.Visited = make([]string, 0, len(session.visited))
+	for url := range session.visited {
+		state.Visited = append(state.Visited, url)
+	}
+	session.mu.Unlock()
+	return state
+}
+
+// SnapshotState returns the checkpointed seeds that are still in flight and the
+// URLs finished by the seeds that have completed, read under one hold of the
+// checkpoint lock so the two describe the same moment. A seed that finishes
+// while the snapshot is taken cannot land between the two reads: finishing a
+// seed takes that same lock in ReleaseCheckpoint, and the in-flight set is only
+// cleared after it returns.
+func (s *Shared) SnapshotState(inFlight func(string) bool) (map[string]*SeedState, []string) {
+	if s.checkpoint == nil {
+		return nil, nil
+	}
+	// no request is being enqueued while the queues and the seen URLs are read
+	s.checkpoint.capture.Lock()
+	defer s.checkpoint.capture.Unlock()
+
+	s.checkpoint.mu.Lock()
+	defer s.checkpoint.mu.Unlock()
+	states := make(map[string]*SeedState, len(s.checkpoint.sessions))
+	for seed, state := range s.checkpoint.resume {
+		states[seed] = state
+	}
+	for seed, session := range s.checkpoint.sessions {
+		if inFlight != nil && !inFlight(seed) {
+			continue
+		}
+		session.mu.Lock()
+		ready, resumed := session.ready, session.resumed
+		session.mu.Unlock()
+		if !ready {
+			if resumed != nil {
+				states[seed] = resumed
+			} else {
+				delete(states, seed)
+			}
+			continue
+		}
+		states[seed] = sessionState(session)
+	}
+	visited := make([]string, 0, len(s.checkpoint.finished))
+	for url := range s.checkpoint.finished {
+		visited = append(visited, url)
+	}
+	return states, visited
 }
 
 // restoreSeed continues a crawl from a checkpoint: it marks the visited URLs

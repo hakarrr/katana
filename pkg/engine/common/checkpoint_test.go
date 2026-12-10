@@ -104,3 +104,40 @@ func TestReleaseCheckpointKeepsTheURLsOfFinishedSeeds(t *testing.T) {
 	require.Equal(t, []string{"https://a.example/seen"}, s.FinishedVisited(),
 		"what a finished seed saw is still seen; a seed that stopped early is not finished")
 }
+
+// the saved state describes one moment: a seed that finished contributes its
+// URLs and no checkpoint, and a seed that is not in flight contributes neither
+func TestSnapshotStateReadsTheSeedsAndTheFinishedURLsTogether(t *testing.T) {
+	s := &Shared{}
+	s.EnableCheckpoint()
+
+	// A is in flight with a request left
+	qa := newTestQueue(t)
+	s.trackSession("https://a.example", qa)
+	qa.Push(&navigation.Request{URL: "https://a.example/left"}, 0)
+	s.sessionReady(qa)
+	s.markVisited(qa, "https://a.example/seen")
+
+	// B finished: its URLs are done and its checkpoint is gone
+	qb := newTestQueue(t)
+	s.trackSession("https://b.example", qb)
+	s.sessionReady(qb)
+	s.markVisited(qb, "https://b.example/seen")
+	s.ReleaseCheckpoint("https://b.example")
+
+	// C has a checkpoint but is no longer in flight
+	qc := newTestQueue(t)
+	s.trackSession("https://c.example", qc)
+	s.sessionReady(qc)
+
+	states, visited := s.SnapshotState(func(seed string) bool {
+		return seed != "https://c.example"
+	})
+
+	require.Contains(t, states, "https://a.example")
+	require.Equal(t, []string{"https://a.example/left"}, urlsOf(states["https://a.example"]))
+	require.Equal(t, []string{"https://a.example/seen"}, states["https://a.example"].Visited)
+	require.NotContains(t, states, "https://b.example", "a finished seed has no checkpoint")
+	require.NotContains(t, states, "https://c.example", "a seed that is not in flight is not checkpointed")
+	require.Equal(t, []string{"https://b.example/seen"}, visited)
+}
