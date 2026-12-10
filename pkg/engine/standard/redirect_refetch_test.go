@@ -170,3 +170,17 @@ func TestCrawlOutOfScopeOriginStillReportsInScopeRedirectTarget(t *testing.T) {
 	_, originReported := reported["/old"]
 	require.False(t, originReported, "out-of-scope origin must remain excluded")
 }
+
+// A crawl holding credentials must never fetch a logout endpoint, because that
+// ends the session it authenticated. The redirect target is excluded, so the
+// parent paths climbed from it must be excluded by the same rule: on the
+// unfixed head, /logout/preview and /logout were both requested.
+func TestCrawlRedirectLogoutTargetKeepsLogoutExclusion(t *testing.T) {
+	got := crawlRedirects(t, "/logout/preview/page", func(o *types.Options) {
+		o.PathClimb = true
+		o.AuthCredentials = "admin:secret"
+	})
+
+	require.Zero(t, got.hits["/logout/preview"], "a parent of a logout target must not be fetched")
+	require.Zero(t, got.hits["/logout"], "the logout endpoint must not be fetched")
+}

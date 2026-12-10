@@ -129,7 +129,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 
 		reqUrl := s.uniqueKey(nr)
 
-		if (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(nr.URL) {
+		if s.excludedTarget(nr.URL) {
 			continue
 		}
 
@@ -224,6 +224,14 @@ func (s *Shared) uniqueKey(nr *navigation.Request) string {
 	return reqUrl
 }
 
+// excludedTarget reports whether a URL must not be fetched because the crawl
+// holds credentials: a logout endpoint ends the session it authenticated. It is
+// applied to every request the crawl builds, including the parents climbed from
+// a redirect target, which are queued without going through Enqueue.
+func (s *Shared) excludedTarget(URL string) bool {
+	return (s.Options.Options.AuthCredentials != "" || s.Options.Options.RecordedFlow != "") && isLogoutURL(URL)
+}
+
 // enqueueParents queues the parent paths of nr when path climbing is on.
 func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 	if !s.Options.Options.PathClimb {
@@ -231,6 +239,11 @@ func (s *Shared) enqueueParents(queue *queue.Queue, nr *navigation.Request) {
 	}
 	for _, extractedParentURL := range utils.ExtractParentPaths(nr.URL) {
 		if !utils.IsURL(extractedParentURL) {
+			continue
+		}
+		// a parent is fetched with GET, so a logout parent would end the
+		// authenticated session the same way the target itself would
+		if s.excludedTarget(extractedParentURL) {
 			continue
 		}
 
