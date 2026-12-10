@@ -130,7 +130,7 @@ func (s *Shared) Enqueue(queue *queue.Queue, navigationRequests ...*navigation.R
 		// A host the -exclude policy denies is never requested, wherever it was
 		// discovered. The seed targets are checked in the runner; this is the
 		// gate for every link, redirect and form action the crawl uncovers.
-		if s.Options.NetworkPolicy != nil && !s.Options.NetworkPolicy.Validate(nr.URL) {
+		if !s.networkPolicyAllowsURL(nr.URL) {
 			if s.Options.Options.OnSkipURL != nil {
 				s.Options.Options.OnSkipURL(nr.URL)
 			}
@@ -285,6 +285,47 @@ func (s *Shared) ValidateScope(URL string, root string) bool {
 	}
 	scopeValidated, err := s.Options.ScopeManager.Validate(parsed.URL, root)
 	return err == nil && scopeValidated
+}
+
+// networkPolicyAllowsURL reports whether the -exclude policy allows the host of
+// URL. The policy is a host filter, so it sees host:port and never the path: a
+// value like `admin` must not drop an in-scope path on a host the user allowed.
+func (s *Shared) networkPolicyAllowsURL(URL string) bool {
+	if s.Options.NetworkPolicy == nil {
+		return true
+	}
+	parsed, err := urlutil.Parse(URL)
+	if err != nil {
+		return true
+	}
+	return s.networkPolicyAllows(parsed.URL)
+}
+
+// networkPolicyAllows reports whether the -exclude policy allows the host of u.
+func (s *Shared) networkPolicyAllows(u *url.URL) bool {
+	if s.Options.NetworkPolicy == nil || u == nil {
+		return true
+	}
+	return s.Options.NetworkPolicy.Validate(u.Host)
+}
+
+// redirectValidator is the check the http client applies before following a
+// redirect. The client follows a redirect itself, so the target never reaches
+// Enqueue: the -exclude policy has to cover every hop, not only the URL that
+// was queued. An excluded target is returned as it is instead of requested, and
+// its Location is still discovered like any other link. The scope check runs
+// only when a scope manager is configured.
+func (s *Shared) redirectValidator(hostname string) ScopeValidator {
+	return func(u *url.URL) bool {
+		if !s.networkPolicyAllows(u) {
+			return false
+		}
+		if s.Options.ScopeManager == nil {
+			return true
+		}
+		validated, err := s.Options.ScopeManager.Validate(u, hostname)
+		return err == nil && validated
+	}
 }
 
 // Output writes a crawl result to the configured output writer.
@@ -709,16 +750,7 @@ func (s *Shared) NewCrawlSessionWithURL(URL string) (*CrawlSession, error) {
 		}
 		s.Enqueue(queue, navigationRequests...)
 	}
-	var scopeValidator ScopeValidator
-	if s.Options.ScopeManager != nil {
-		scopeValidator = func(u *url.URL) bool {
-			validated, err := s.Options.ScopeManager.Validate(u, hostname)
-			if err != nil {
-				return false
-			}
-			return validated
-		}
-	}
+	scopeValidator := s.redirectValidator(hostname)
 	// the redirect callback below runs only once the session is returned
 	var crawlSession *CrawlSession
 	httpclient, _, err := BuildHttpClient(s.Options.Dialer, s.Options.Options, func(resp *http.Response, depth int) {

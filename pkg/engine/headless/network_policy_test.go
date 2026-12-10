@@ -32,3 +32,19 @@ func TestScopeValidatorWithoutExcludePolicy(t *testing.T) {
 	validator := validateScopeFunc(h, "https://example.com")
 	require.True(t, validator("http://10.0.0.1/admin"))
 }
+
+// The browser is given host:port as well: a value that matches a path does not
+// stop the browser from visiting that path on an allowed host.
+func TestScopeValidatorKeepsInScopePathOnAllowedHost(t *testing.T) {
+	np, err := networkpolicy.New(networkpolicy.Options{DenyList: []string{"admin"}})
+	require.NoError(t, err)
+
+	h := &Headless{options: &types.CrawlerOptions{
+		Options:       &types.Options{},
+		NetworkPolicy: np,
+	}}
+
+	validator := validateScopeFunc(h, "https://example.com")
+	require.True(t, validator("https://example.com/admin/panel"), "a path match is not a host exclusion")
+	require.True(t, validator("https://example.com/other"))
+}

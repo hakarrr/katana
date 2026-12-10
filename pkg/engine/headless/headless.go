@@ -147,9 +147,12 @@ func validateScopeFunc(h *Headless, URL string) browser.ScopeValidator {
 
 	return func(s string) bool {
 		// the -exclude policy applies to every URL the browser is asked to
-		// visit, not only to the seed target
-		if h.options.NetworkPolicy != nil && !h.options.NetworkPolicy.Validate(s) {
-			return false
+		// visit, not only to the seed target. It is a host filter, so it is
+		// given host:port and never the path.
+		if h.options.NetworkPolicy != nil {
+			if policyURL, err := url.Parse(s); err == nil && !h.options.NetworkPolicy.Validate(policyURL.Host) {
+				return false
+			}
 		}
 		if h.options.ScopeManager == nil {
 			return true
